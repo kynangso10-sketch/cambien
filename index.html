@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Giám sát & Điều khiển Gác chắn ESP32</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    /* Custom subtle animations and scrollbar for dark telemetry UI */
+    @keyframes pulse-ring {
+      0% { transform: scale(0.95); opacity: 0.7; }
+      70% { transform: scale(1.08); opacity: 0; }
+      100% { transform: scale(1.08); opacity: 0; }
+    }
+
+    .pulse-alert {
+      animation: pulse-ring 1.6s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+    }
+
+    #logContainer::-webkit-scrollbar {
+      width: 6px;
+    }
+    #logContainer::-webkit-scrollbar-track {
+      background: #020617;
+      border-radius: 9999px;
+    }
+    #logContainer::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 9999px;
+    }
+    #logContainer::-webkit-scrollbar-thumb:hover {
+      background: #475569;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-50 min-h-screen flex items-center justify-center p-3 sm:p-6 antialiased">
+  <main class="w-full max-w-2xl bg-slate-900/90 border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-2xl backdrop-blur">
+    <!-- Header -->
+    <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-slate-800">
+      <div>
+        <div class="flex items-center gap-2.5">
+          <span class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-blue-500/15 border border-blue-500/30 text-lg" aria-hidden="true">🚦</span>
+          <h1 class="text-lg sm:text-xl font-bold tracking-tight text-white">Giám sát &amp; Điều khiển Gác chắn ESP32</h1>
+        </div>
+        <p class="text-xs sm:text-sm text-slate-400 mt-1">
+          Firebase RTDB (asia-southeast1) • <code class="text-slate-300">tt.json</code> &amp; <code class="text-slate-300">PUT servo.json</code>
+        </p>
+      </div>
+
+      <!-- Connection / Mode Indicator -->
+      <div class="flex items-center gap-2 self-start sm:self-auto">
+        <span id="connBadge" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700">
+          <span id="connDot" class="h-2 w-2 rounded-full bg-amber-400"></span>
+          <span id="connText">Đang kết nối</span>
+        </span>
+      </div>
+    </header>
+
+    <!-- Offline / Simulation Banner -->
+    <section id="simBanner" class="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 sm:px-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div class="text-xs sm:text-sm text-amber-200">
+        <strong class="font-semibold">Chế độ giả lập / test offline:</strong> Tự động bật khi Firebase lỗi/bị chặn hoặc bật thủ công để kiểm thử âm thanh &amp; servo.
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button id="btnToggleSim" type="button" class="px-3 py-2 rounded-lg text-xs font-semibold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 transition cursor-pointer">
+          Bật giả lập
+        </button>
+        <button id="btnSimCar" type="button" class="px-3 py-2 rounded-lg text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-400/40 transition cursor-pointer">
+          Test xe vào
+        </button>
+        <button id="btnSimNormal" type="button" class="px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-400/40 transition cursor-pointer">
+          Test bình thường
+        </button>
+      </div>
+    </section>
+
+    <!-- Primary Sensor Status Box -->
+    <section id="statusBox" class="mt-4 rounded-2xl border-2 border-slate-700 bg-slate-950/70 p-4 sm:p-5 transition-all duration-300">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div class="flex items-center gap-3.5">
+          <div class="relative flex h-12 w-12 items-center justify-center rounded-xl bg-slate-800 border border-slate-700 shrink-0">
+            <span id="statusPing" class="hidden absolute inset-0 rounded-xl bg-rose-500/40 pulse-alert"></span>
+            <span id="statusIcon" class="text-2xl relative z-10" aria-hidden="true">⏳</span>
+          </div>
+          <div>
+            <div class="text-xs uppercase tracking-wider text-slate-400 font-semibold">Trạng thái cảm biến (tt.json)</div>
+            <div id="statusText" class="text-2xl sm:text-3xl font-extrabold text-white mt-0.5">Đang tải...</div>
+          </div>
+        </div>
+
+        <div class="flex sm:flex-col items-center sm:items-end justify-between gap-2">
+          <span id="servoBadge" class="px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-semibold bg-slate-800 text-slate-200 border border-slate-700">
+            Servo: --
+          </span>
+          <span id="cycleProgress" class="text-xs text-blue-300 font-medium h-4"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Control Buttons -->
+    <section class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3" aria-label="Điều khiển gác chắn">
+      <button
+        id="btnCycle"
+        type="button"
+        class="sm:col-span-2 w-full py-3.5 px-4 rounded-xl font-semibold text-sm sm:text-base bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white shadow-lg shadow-blue-950/60 border border-blue-400/30 transition active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+      >
+        🔁 Mở gác chắn (gửi lần lượt true → false sau 2s)
+      </button>
+
+      <button
+        id="btnOpen"
+        type="button"
+        class="w-full py-3 px-4 rounded-xl font-semibold text-sm sm:text-base bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md transition active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+      >
+        Gửi true (Mở)
+      </button>
+
+      <button
+        id="btnClose"
+        type="button"
+        class="w-full py-3 px-4 rounded-xl font-semibold text-sm sm:text-base bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md transition active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+      >
+        Gửi false (Đóng)
+      </button>
+    </section>
+
+    <!-- Audio, Voice & Polling Options -->
+    <section class="mt-4 flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-slate-950/50 border border-slate-800 text-xs sm:text-sm text-slate-300">
+      <div class="flex flex-wrap items-center gap-4">
+        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+          <input id="chkSound" type="checkbox" checked class="h-4 w-4 rounded accent-blue-500 cursor-pointer" />
+          <span>Âm thanh Web Audio</span>
+        </label>
+        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+          <input id="chkVoice" type="checkbox" checked class="h-4 w-4 rounded accent-blue-500 cursor-pointer" />
+          <span>Giọng nói tiếng Việt</span>
+        </label>
+        <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+          <input id="chkRepeatNotify" type="checkbox" class="h-4 w-4 rounded accent-blue-500 cursor-pointer" />
+          <span>Báo lại mỗi chu kỳ</span>
+        </label>
+      </div>
+      <span class="text-slate-400 font-medium">Chu kỳ: 1.5s</span>
+    </section>
+
+    <!-- Metadata -->
+    <section class="mt-3 grid grid-cols-2 gap-3 text-xs sm:text-sm">
+      <div class="rounded-xl bg-slate-950/60 border border-slate-800 px-3.5 py-2.5 flex items-center justify-between">
+        <span class="text-slate-400">Giá trị <code class="text-slate-300">tt.json</code></span>
+        <strong id="rawTt" class="font-mono text-slate-100">--</strong>
+      </div>
+      <div class="rounded-xl bg-slate-950/60 border border-slate-800 px-3.5 py-2.5 flex items-center justify-between">
+        <span class="text-slate-400">Cập nhật lúc</span>
+        <strong id="lastUpdate" class="font-mono text-slate-100">--</strong>
+      </div>
+    </section>
+
+    <!-- Activity Log -->
+    <section class="mt-4">
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400">Nhật ký hoạt động</h2>
+        <div class="flex items-center gap-2">
+          <button id="btnCopyLog" type="button" class="text-xs text-slate-300 hover:text-white px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 transition cursor-pointer">
+            Sao chép log
+          </button>
+          <button id="btnClearLog" type="button" class="text-xs text-slate-400 hover:text-rose-300 px-2.5 py-1 rounded-md bg-slate-800/70 hover:bg-slate-800 transition cursor-pointer">
+            Xóa log
+          </button>
+        </div>
+      </div>
+      <div id="logContainer" class="h-44 overflow-y-auto rounded-xl bg-slate-950 border border-slate-800 p-3 font-mono text-xs leading-relaxed space-y-1" role="log" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <script>
+    /**
+     * Configuration constants for Firebase RTDB endpoints and timing.
+     */
+    const CONFIG = {
+      TT_URL: "https://esp32-4ac73-default-rtdb.asia-southeast1.firebasedatabase.app/tt.json",
+      SERVO_URL: "https://esp32-4ac73-default-rtdb.asia-southeast1.firebasedatabase.app/servo.json",
+      POLL_INTERVAL_MS: 1500,
+      CYCLE_DELAY_MS: 2000,
+      FETCH_TIMEOUT_MS: 4500,
+    };
+
+    // DOM references
+    const els = {
+      connBadge: document.getElementById("connBadge"),
+      connDot: document.getElementById("connDot"),
+      connText: document.getElementById("connText"),
+      simBanner: document.getElementById("simBanner"),
+      btnToggleSim: document.getElementById("btnToggleSim"),
+      btnSimCar: document.getElementById("btnSimCar"),
+      btnSimNormal: document.getElementById("btnSimNormal"),
+      statusBox: document.getElementById("statusBox"),
+      statusPing: document.getElementById("statusPing"),
+      statusIcon: document.getElementById("statusIcon"),
+      statusText: document.getElementById("statusText"),
+      servoBadge: document.getElementById("servoBadge"),
+      cycleProgress: document.getElementById("cycleProgress"),
+      rawTt: document.getElementById("rawTt"),
+      lastUpdate: document.getElementById("lastUpdate"),
+      logContainer: document.getElementById("logContainer"),
+      btnCycle: document.getElementById("btnCycle"),
+      btnOpen: document.getElementById("btnOpen"),
+      btnClose: document.getElementById("btnClose"),
+      btnCopyLog: document.getElementById("btnCopyLog"),
+      btnClearLog: document.getElementById("btnClearLog"),
+      chkSound: document.getElementById("chkSound"),
+      chkVoice: document.getElementById("chkVoice"),
+      chkRepeatNotify: document.getElementById("chkRepeatNotify"),
+    };
+
+    // Application state
+    const state = {
+      lastSensorState: null,
+      simMode: false,
+      simSensorValue: false,
+      simServoValue: false,
+      isBusy: false,
+      consecutiveErrors: 0,
+      audioCtx: null,
+    };
+
+    /**
+     * Append a timestamped entry to the activity log.
+     */
+    function addLog(message, level = "info") {
+      const now = new Date().toLocaleTimeString("vi-VN");
+      const colorMap = {
+        info: "text-sky-300",
+        ok: "text-emerald-400",
+        err: "text-rose-400",
+        warn: "text-amber-300",
+      };
+      const row = document.createElement("div");
+      row.className = colorMap[level] || "text-slate-300";
+      row.textContent = `[${now}] ${message}`;
+      els.logContainer.prepend(row);
+    }
+
+    /**
+     * Update the top connection badge.
+     */
+    function setConnectionStatus(mode, label) {
+      els.connDot.className = "h-2 w-2 rounded-full";
+      els.connBadge.className =
+        "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border";
+
+      if (mode === "online") {
+        els.connDot.classList.add("bg-emerald-400");
+        els.connBadge.classList.add("bg-emerald-500/15", "text-emerald-300", "border-emerald-500/30");
+      } else if (mode === "sim") {
+        els.connDot.classList.add("bg-amber-400");
+        els.connBadge.classList.add("bg-amber-500/15", "text-amber-200", "border-amber-500/30");
+      } else {
+        els.connDot.classList.add("bg-rose-400");
+        els.connBadge.classList.add("bg-rose-500/15", "text-rose-300", "border-rose-500/30");
+      }
+      els.connText.textContent = label;
+    }
+
+    /**
+     * Synthesize alert tones via Web Audio API (no external audio assets required).
+     */
+    function playTone(type) {
+      if (!els.chkSound.checked) return;
+      try {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) return;
+        if (!state.audioCtx) state.audioCtx = new AudioContextClass();
+        if (state.audioCtx.state === "suspended") {
+          state.audioCtx.resume().catch(() => {});
+        }
+
+        const now = state.audioCtx.currentTime;
+        const osc = state.audioCtx.createOscillator();
+        const gain = state.audioCtx.createGain();
+
+        if (type === "car") {
+          osc.type = "sawtooth";
+          osc.frequency.setValueAtTime(880, now);
+          osc.frequency.setValueAtTime(660, now + 0.16);
+          osc.frequency.setValueAtTime(880, now + 0.32);
+          gain.gain.setValueAtTime(0.14, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+          osc.connect(gain).connect(state.audioCtx.destination);
+          osc.start(now);
+          osc.stop(now + 0.54);
+        } else {
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(523.25, now);
+          osc.frequency.setValueAtTime(659.25, now + 0.12);
+          gain.gain.setValueAtTime(0.11, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+          osc.connect(gain).connect(state.audioCtx.destination);
+          osc.start(now);
+          osc.stop(now + 0.34);
+        }
+      } catch (err) {
+        addLog(`Không thể phát âm thanh: ${err.message}`, "warn");
+      }
+    }
+
+    /**
+     * Speak Vietnamese notification using SpeechSynthesis when available.
+     */
+    function speakVietnamese(text) {
+      if (!els.chkVoice.checked || !("speechSynthesis" in window)) return;
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        utter.lang = "vi-VN";
+        utter.rate = 1.0;
+        window.speechSynthesis.speak(utter);
+      } catch (err) {
+        // Ignore speech synthesis restrictions in sandboxed previews
+      }
+    }
+
+    /**
+     * Update UI, sound, and voice for a boolean sensor reading.
+     */
+    function applySensorState(rawValue, sourceLabel = "Firebase") {
+      const boolValue = Boolean(rawValue);
+      els.rawTt.textContent = String(boolValue);
+      els.lastUpdate.textContent = new Date().toLocaleTimeString("vi-VN");
+
+      els.statusBox.classList.remove(
+        "border-rose-500",
+        "bg-rose-950/40",
+        "border-emerald-500",
+        "bg-emerald-950/30",
+        "border-slate-700",
+        "bg-slate-950/70"
+      );
+
+      const shouldNotify =
+        state.lastSensorState === null ||
+        state.lastSensorState !== boolValue ||
+        els.chkRepeatNotify.checked;
+
+      if (boolValue) {
+        els.statusBox.classList.add("border-rose-500", "bg-rose-950/40");
+        els.statusPing.classList.remove("hidden");
+        els.statusIcon.textContent = "🚗";
+        els.statusText.textContent = "Có xe vào";
+        els.statusText.className = "text-2xl sm:text-3xl font-extrabold text-rose-300 mt-0.5";
+
+        if (shouldNotify) {
+          addLog(`[${sourceLabel}] Cảnh báo: Có xe vào (tt = true)`, "err");
+          playTone("car");
+          speakVietnamese("Có xe vào");
+        }
+      } else {
+        els.statusBox.classList.add("border-emerald-500", "bg-emerald-950/30");
+        els.statusPing.classList.add("hidden");
+        els.statusIcon.textContent = "✅";
+        els.statusText.textContent = "Bình thường";
+        els.statusText.className = "text-2xl sm:text-3xl font-extrabold text-emerald-300 mt-0.5";
+
+        if (shouldNotify) {
+          addLog(`[${sourceLabel}] Trạng thái: Bình thường (tt = false)`, "ok");
+          playTone("normal");
+          speakVietnamese("Bình thường");
+        }
+      }
+
+      state.lastSensorState = boolValue;
+    }
+
+    /**
+     * Fetch with timeout helper so offline/blocked Firebase fails fast.
+     */
+    async function fetchWithTimeout(url, options = {}) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), CONFIG.FETCH_TIMEOUT_MS);
+      try {
+        return await fetch(url, { ...options, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    /**
+     * Poll tt.json from Firebase RTDB, falling back to simulation mode if unreachable.
+     */
+    async function pollSensor() {
+      if (state.simMode) {
+        setConnectionStatus("sim", "Giả lập offline");
+        applySensorState(state.simSensorValue, "Giả lập");
+        return;
+      }
+
+      try {
+        const res = await fetchWithTimeout(`${CONFIG.TT_URL}?t=${Date.now()}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        state.consecutiveErrors = 0;
+        setConnectionStatus("online", "Trực tuyến");
+        applySensorState(data, "Firebase");
+      } catch (err) {
+        state.consecutiveErrors += 1;
+        setConnectionStatus("error", "Lỗi kết nối");
+        els.statusText.textContent = "Lỗi kết nối";
+        els.statusText.className = "text-2xl sm:text-3xl font-extrabold text-amber-300 mt-0.5";
+        els.statusIcon.textContent = "⚠️";
+        addLog(`Lỗi đọc tt.json: ${err.message}`, "err");
+
+        if (state.consecutiveErrors >= 2 && !state.simMode) {
+          enableSimulationMode("Tự động chuyển sang giả lập do Firebase không phản hồi.");
+        }
+      }
+    }
+
+    /**
+     * Send a boolean value to servo.json via fetch PUT (or simulate locally).
+     */
+    async function putServo(value) {
+      const boolVal = Boolean(value);
+
+      if (state.simMode) {
+        state.simServoValue = boolVal;
+        els.servoBadge.textContent = `Servo: ${boolVal} (sim)`;
+        els.servoBadge.className = boolVal
+          ? "px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40"
+          : "px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-semibold bg-slate-800 text-slate-200 border border-slate-700";
+        addLog(`[Giả lập] PUT servo.json -> ${boolVal}`, "info");
+        return boolVal;
+      }
+
+      const res = await fetchWithTimeout(CONFIG.SERVO_URL, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(boolVal),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const saved = await res.json();
+      els.servoBadge.textContent = `Servo: ${saved}`;
+      els.servoBadge.className = saved
+        ? "px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40"
+        : "px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-semibold bg-slate-800 text-slate-200 border border-slate-700";
+      addLog(`PUT servo.json -> ${saved}`, "info");
+      return saved;
+    }
+
+    function setControlsDisabled(disabled) {
+      state.isBusy = disabled;
+      els.btnCycle.disabled = disabled;
+      els.btnOpen.disabled = disabled;
+      els.btnClose.disabled = disabled;
+    }
+
+    function enableSimulationMode(reason = "") {
+      state.simMode = true;
+      els.btnToggleSim.textContent = "Tắt giả lập";
+      setConnectionStatus("sim", "Giả lập offline");
+      if (reason) addLog(reason, "warn");
+      applySensorState(state.simSensorValue, "Giả lập");
+    }
+
+    function disableSimulationMode() {
+      state.simMode = false;
+      state.consecutiveErrors = 0;
+      els.btnToggleSim.textContent = "Bật giả lập";
+      addLog("Đã tắt chế độ giả lập, thử kết nối lại Firebase.", "info");
+      pollSensor();
+    }
+
+    // Event listeners for controls
+    els.btnToggleSim.addEventListener("click", () => {
+      if (state.simMode) {
+        disableSimulationMode();
+      } else {
+        enableSimulationMode("Đã bật chế độ giả lập thủ công.");
+      }
+    });
+
+    els.btnSimCar.addEventListener("click", () => {
+      enableSimulationMode();
+      state.simSensorValue = true;
+      applySensorState(true, "Giả lập");
+    });
+
+    els.btnSimNormal.addEventListener("click", () => {
+      enableSimulationMode();
+      state.simSensorValue = false;
+      applySensorState(false, "Giả lập");
+    });
+
+    els.btnOpen.addEventListener("click", async () => {
+      if (state.isBusy) return;
+      setControlsDisabled(true);
+      try {
+        await putServo(true);
+      } catch (err) {
+        addLog(`Lỗi gửi true: ${err.message}`, "err");
+      } finally {
+        setControlsDisabled(false);
+      }
+    });
+
+    els.btnClose.addEventListener("click", async () => {
+      if (state.isBusy) return;
+      setControlsDisabled(true);
+      try {
+        await putServo(false);
+      } catch (err) {
+        addLog(`Lỗi gửi false: ${err.message}`, "err");
+      } finally {
+        setControlsDisabled(false);
+      }
+    });
+
+    els.btnCycle.addEventListener("click", async () => {
+      if (state.isBusy) return;
+      setControlsDisabled(true);
+      try {
+        els.cycleProgress.textContent = "Đang gửi true...";
+        addLog("Bắt đầu chu trình mở gác chắn: true -> false", "info");
+        await putServo(true);
+
+        els.cycleProgress.textContent = "Đang mở (chờ 2s)...";
+        await new Promise((resolve) => setTimeout(resolve, CONFIG.CYCLE_DELAY_MS));
+
+        els.cycleProgress.textContent = "Đang gửi false...";
+        await putServo(false);
+
+        els.cycleProgress.textContent = "Hoàn tất";
+        addLog("Hoàn tất chu trình mở gác chắn.", "ok");
+      } catch (err) {
+        els.cycleProgress.textContent = "Lỗi chu trình";
+        addLog(`Lỗi chu trình servo: ${err.message}`, "err");
+      } finally {
+        setControlsDisabled(false);
+        setTimeout(() => {
+          if (!state.isBusy) els.cycleProgress.textContent = "";
+        }, 2500);
+      }
+    });
+
+    els.btnCopyLog.addEventListener("click", () => {
+      const text = Array.from(els.logContainer.children)
+        .map((el) => el.textContent)
+        .reverse()
+        .join("\n");
+      if (!text) return;
+
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand("copy");
+        addLog("Đã sao chép nhật ký vào clipboard.", "ok");
+      } catch (err) {
+        addLog("Không thể sao chép nhật ký.", "err");
+      } finally {
+        document.body.removeChild(textarea);
+      }
+    });
+
+    els.btnClearLog.addEventListener("click", () => {
+      els.logContainer.innerHTML = "";
+    });
+
+    // Start polling loop
+    addLog("Khởi động hệ thống giám sát gác chắn ESP32.", "info");
+    pollSensor();
+    setInterval(pollSensor, CONFIG.POLL_INTERVAL_MS);
+  </script>
+</body>
+</html>
